@@ -20,6 +20,13 @@
 
 const DEFAULT_DELAY_MS = 5 * 60 * 1000;
 
+// A run stuck in "running" must not poll forever. Platforms do leave runs in a
+// non-terminal state (a worker dies mid-execution, a queue stalls), and an
+// auditor that waits on one of those indefinitely is the same silent failure
+// this module exists to prevent. After this many polls the run is escalated as
+// stalled so a human sees it.
+const DEFAULT_MAX_POLLS = 10;
+
 // Errors worth retrying: transient transport and rate limits.
 // Everything else is treated as terminal, because retrying a validation
 // error just burns quota and fills the log with the same failure.
@@ -68,14 +75,22 @@ class RunAuditor {
   /**
    * @param {string} runId
    * @param {object} [opts]
-   * @param {number} [opts.maxAttempts=3]
+   * @param {number} [opts.maxAttempts=3]   reprocess attempts before giving up
+   * @param {number} [opts.maxPolls=10]     polls of an in-flight run before
+   *                                        treating it as stalled
    * @param {number} [opts.delayMs]
-   * @returns {Promise<{runId:string, outcome:string, attempts:number, error?:string}>}
+   * @returns {Promise<{runId:string, outcome:string, attempts:number,
+   *                    polls?:number, error?:string}>}
    */
-  async audit(runId, { maxAttempts = 3, delayMs = DEFAULT_DELAY_MS } = {}) {
+  async audit(runId, {
+    maxAttempts = 3,
+    maxPolls = DEFAULT_MAX_POLLS,
+    delayMs = DEFAULT_DELAY_MS,
+  } = {}) {
     await this.sleep(delayMs);
 
     let attempts = 0;
+    let polls = 0;
     let lastError = null;
 
     while (attempts < maxAttempts) {
@@ -89,9 +104,23 @@ class RunAuditor {
       }
 
       if (run.status === 'running') {
-        // Still in flight. Wait one backoff interval rather than counting
-        // this as an attempt, so a slow run is not mistaken for a failure.
-        await this.sleep(backoffMs(attempts + 1));
+        // Still in flight. Waiting is not counted as an attempt, so a slow run
+        // is not mistaken for a failure, but the wait is bounded: see
+        // DEFAULT_MAX_POLLS above.
+        polls += 1;
+        if (polls >= maxPolls) {
+          const entry = {
+            runId,
+            outcome: 'stalled',
+            attempts,
+            polls,
+            error: `run still in flight after ${polls} polls`,
+          };
+          await this.store.escalate(entry);
+          this.logger({ event: 'audit.stalled', ...entry });
+          return entry;
+        }
+        await this.sleep(backoffMs(polls));
         continue;
       }
 
@@ -109,6 +138,9 @@ class RunAuditor {
 
       this.logger({ event: 'audit.retry', runId, attempt: attempts, error: String(lastError) });
       await this.sleep(backoffMs(attempts));
+      // reprocess starts the run again; the next getRun may legitimately come
+      // back as "running" rather than a final status, which the poll branch
+      // above handles.
       await this.platform.reprocess(runId);
     }
 
@@ -128,4 +160,4 @@ function defaultSleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-module.exports = { RunAuditor, isRetryable, backoffMs, DEFAULT_DELAY_MS };
+module.exports = { RunAuditor, isRetryable, backoffMs, DEFAULT_DELAY_MS, DEFAULT_MAX_POLLS };

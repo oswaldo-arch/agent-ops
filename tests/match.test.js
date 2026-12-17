@@ -3,23 +3,23 @@ const assert = require('node:assert/strict');
 const { matchContact, normalizePhone, normalizeEmail } = require('../src/patterns/match-contact');
 
 const db = [
-  { id: 'c1', email: 'ana@example.com', phone: '5550107788', name: 'ana reyes' },
-  { id: 'c2', email: 'luis@example.com', phone: '5550104321', name: 'luis flores' },
-  { id: 'c3', email: 'shared@example.com', phone: '5550109999', name: 'sam tan' },
-  { id: 'c4', email: 'other@example.com', phone: '5550109999', name: 'sam tan' },
+  { id: 'c1', email: 'rm@example.com', phone: '5550107788', name: 'river mallory' },
+  { id: 'c2', email: 'qh@example.com', phone: '5550104321', name: 'quinn harlow' },
+  { id: 'c3', email: 'ap1@example.com', phone: '5550109999', name: 'ash petrov' },
+  { id: 'c4', email: 'ap2@example.com', phone: '5550109999', name: 'ash petrov' },
 ];
 
 const search = async (query) => db.filter((row) =>
   Object.entries(query).every(([k, v]) => row[k] === v));
 
 test('normalizers absorb formatting differences', () => {
-  assert.equal(normalizeEmail('  Ana@Example.COM '), 'ana@example.com');
+  assert.equal(normalizeEmail('  River@Example.COM '), 'river@example.com');
   assert.equal(normalizePhone('+1 (555) 010-7788'), '5550107788');
   assert.equal(normalizePhone('123'), null);
 });
 
 test('matches on email even when the casing differs', async () => {
-  const r = await matchContact({ email: 'ANA@example.com' }, search);
+  const r = await matchContact({ email: 'RM@example.com' }, search);
   assert.equal(r.decision, 'matched');
   assert.equal(r.match.id, 'c1');
   assert.equal(r.strategy, 'email');
@@ -27,7 +27,7 @@ test('matches on email even when the casing differs', async () => {
 
 test('falls back to phone plus name when the email is new', async () => {
   const r = await matchContact(
-    { email: 'ana.personal@gmail.com', phone: '+1 555-010-7788', firstName: 'Ana', lastName: 'Reyes' },
+    { email: 'rm.personal@example.com', phone: '+1 555-010-7788', firstName: 'River', lastName: 'Mallory' },
     search,
   );
   assert.equal(r.decision, 'matched');
@@ -42,7 +42,7 @@ test('creates only when no strategy finds anything', async () => {
 
 test('does not guess when two records already match', async () => {
   const r = await matchContact(
-    { phone: '5550109999', firstName: 'Sam', lastName: 'Tan' },
+    { phone: '5550109999', firstName: 'Ash', lastName: 'Petrov' },
     search,
   );
   assert.equal(r.decision, 'ambiguous');

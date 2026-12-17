@@ -162,3 +162,45 @@ test('runner executes a low-risk action without asking', async () => {
   assert.equal(executed.length, 1);
   assert.equal(pendingApprovals.length, 0);
 });
+
+test('auditor escalates a run stuck in flight instead of polling forever', async () => {
+  let polls = 0;
+  const platform = {
+    getRun: async () => { polls += 1; return { status: 'running' }; },
+    reprocess: async () => { throw new Error('a stalled run must not be reprocessed'); },
+  };
+  const escalated = [];
+  const store = { record: async () => {}, escalate: async (e) => escalated.push(e) };
+  const auditor = new RunAuditor({ platform, store, sleep: async () => {} });
+
+  const result = await auditor.audit('stalled_run', { maxPolls: 4 });
+
+  assert.equal(result.outcome, 'stalled');
+  assert.equal(result.polls, 4);
+  assert.equal(polls, 4, 'polling must stop at the cap');
+  assert.equal(escalated.length, 1, 'a stalled run has to reach a human');
+});
+
+test('a slow run that finishes is still reported as a success', async () => {
+  const statuses = ['running', 'running', 'succeeded'];
+  let i = 0;
+  const platform = {
+    getRun: async () => ({ status: statuses[i++] }),
+    reprocess: async () => {},
+  };
+  const store = { record: async () => {}, escalate: async () => {} };
+  const auditor = new RunAuditor({ platform, store, sleep: async () => {} });
+  const result = await auditor.audit('slow_run', { maxPolls: 5 });
+  assert.equal(result.outcome, 'succeeded');
+});
+
+test('the package root exports the full public surface', () => {
+  const api = require('../index.js');
+  for (const name of [
+    'PolicyEngine', 'DECISIONS', 'TIER_DEFAULTS',
+    'RunAuditor', 'isRetryable', 'backoffMs',
+    'AgentRegistry', 'Runner', 'AGENTS', 'buildRegistry', 'matchContact',
+  ]) {
+    assert.ok(api[name], `missing export: ${name}`);
+  }
+});

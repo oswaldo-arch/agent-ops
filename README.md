@@ -1,5 +1,7 @@
 # agent-ops
 
+[![tests](https://github.com/oswaldo-arch/agent-ops/actions/workflows/ci.yml/badge.svg)](https://github.com/oswaldo-arch/agent-ops/actions/workflows/ci.yml)
+
 A guardrailed multi-agent framework for building and running client automation,
 extracted from how I actually do this work for small and mid-sized businesses.
 
@@ -7,7 +9,35 @@ The short version: agents propose, policy decides, a separate auditor verifies
 after the fact, and nothing customer-facing goes out without a human seeing it.
 
 ```bash
-npm test     # 21 tests, no dependencies, no config
+npm test     # 24 tests, no dependencies, no config
+```
+
+```js
+const { PolicyEngine, DECISIONS, RunAuditor, buildRegistry, Runner } = require('agent-ops');
+
+// Pre-approve one signed-off template; everything else on that channel still
+// queues for a human.
+const policy = new PolicyEngine({
+  rules: [{
+    id: 'approved-welcome',
+    type: 'email.send',
+    decision: DECISIONS.ALLOW,
+    when: (action) => action.payload.templateId === 'welcome-v3',
+  }],
+});
+
+const runner = new Runner({
+  registry: buildRegistry(),
+  policy,
+  callModel,        // async ({ agent, state }) => ({ output, actions })
+  executeAction,    // async (action) => result
+  onApprovalNeeded, // async (action, context) => void
+});
+
+const { state, trace, pendingApprovals } = await runner.run('discovery', {
+  tenantId: 'acme',
+  transcript,
+});
 ```
 
 ## Why it exists
@@ -67,10 +97,15 @@ asks the platform what actually happened, and then:
 - failed and retryable (rate limit, timeout, 5xx), reprocess with exponential
   backoff and jitter, up to a limit
 - failed and terminal (validation, bad payload), stop and escalate to a human
+- still in flight, poll with backoff, but only up to a cap; a run that never
+  reaches a terminal state is escalated as stalled rather than polled forever
 
 The delay is deliberate. Checking immediately flags runs that are simply still
 in flight. Treating a validation error as retryable just writes the same
-failure to the log three more times.
+failure to the log three more times. And the poll cap matters for the same
+reason the auditor exists at all: a worker that dies mid-run leaves the run
+non-terminal, and an auditor that waits on it indefinitely reproduces the exact
+silent failure it was built to catch.
 
 ## The roles
 
